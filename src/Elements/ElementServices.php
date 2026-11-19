@@ -3,12 +3,17 @@
 namespace Antlion\SilverwindSite\Elements;
 
 use Antlion\SilverwindBlocks\Controllers\BlockController;
+use Antlion\SilverwindBlocks\Elements\ElementCard;
 use Antlion\SilverwindBlocks\Style;
 use Antlion\SilverwindBlocks\Traits\ArrangesFields;
+use Antlion\SilverwindBlocks\Traits\CardDisplay;
+use Antlion\SilverwindBlocks\Traits\HasAppearance;
 use Antlion\SilverwindBlocks\Traits\HasColumns;
 use Antlion\SilverwindBlocks\Traits\SwiperSettings;
-use DNADesign\Elemental\Models\BaseElement;
+use Antlion\SilverwindSite\Models\ServiceCard;
 use Antlion\SilverwindSite\Pages\ServicePage;
+use DNADesign\Elemental\Models\BaseElement;
+use SilverStripe\Forms\CheckboxField;
 use SilverStripe\Forms\DropdownField;
 use SilverStripe\Forms\FieldGroup;
 use SilverStripe\Forms\FieldList;
@@ -18,8 +23,9 @@ use SilverStripe\Forms\GridField\GridFieldDeleteAction;
 use SilverStripe\Forms\NumericField;
 use SilverStripe\Forms\OptionsetField;
 use SilverStripe\ORM\DataObject;
-use SilverStripe\ORM\ManyManyList;
+use SilverStripe\Model\List\ArrayList;
 use SilverStripe\Model\List\SS_List;
+use SilverStripe\ORM\ManyManyList;
 use SilverStripe\Versioned\GridFieldArchiveAction;
 use Symbiote\GridFieldExtensions\GridFieldAddExistingSearchButton;
 use Symbiote\GridFieldExtensions\GridFieldOrderableRows;
@@ -28,9 +34,11 @@ use UncleCheese\DisplayLogic\Forms\Wrapper;
 /**
  * Service pages as a grid or a carousel of cards.
  *
- * Built on silverwind-blocks' shared conventions: the same Slideshow settings
- * and swSwiper component as its Carousel block, the same column fields as its
- * Section grid, and its field arrangement (ArrangesFields). The template is
+ * Built on silverwind-blocks' shared conventions, so it offers what its
+ * Carousel block does: the card style and display options (CardDisplay), the
+ * card Colour group (HasAppearance), and the Slideshow settings and swSwiper
+ * component; plus the column fields of its Section grid. Each card is a
+ * ServiceCard (page + this block's settings). The template is
  * templates/Antlion/SilverwindSite/Elements/ElementServices.ss.
  *
  * @property string $Source       featured | all | selected
@@ -40,6 +48,8 @@ use UncleCheese\DisplayLogic\Forms\Wrapper;
 class ElementServices extends BaseElement
 {
     use ArrangesFields;
+    use CardDisplay;
+    use HasAppearance;
     use HasColumns;
     use SwiperSettings;
 
@@ -70,10 +80,18 @@ class ElementServices extends BaseElement
         'PerViewSmall' => 'Decimal(3,1)',
         'PerViewMedium' => 'Decimal(3,1)',
         'PerViewLarge' => 'Decimal(3,1)',
+        'CardStyle' => "Enum('vertical,horizontal,overlay','vertical')",
+        ...self::CARD_DISPLAY_DB,
+        // Colour for all the cards: card colour, overlay, text colour
+        ...self::BACKGROUND_DB,
+        'CenteredSlides' => 'Boolean',
+        'FreeMode' => 'Boolean',
     ];
 
     private static array $defaults = [
         ...self::SWIPER_DEFAULTS,
+        ...self::GRADIENT_DEFAULTS,
+        'OverlayOpacity' => 55,
         'Loop' => false,
         'Speed' => 500,
         'ColumnsSmall' => 1,
@@ -102,7 +120,7 @@ class ElementServices extends BaseElement
     public function getCMSFields(): FieldList
     {
         $this->beforeUpdateCMSFields(function (FieldList $fields) {
-            $fields->removeByName([...array_keys(self::SWIPER_DB), 'Source', 'Services']);
+            $fields->removeByName([...array_keys(self::SWIPER_DB), 'Source', 'Services', 'CenteredSlides', 'FreeMode']);
 
             // The choice that changes what the other fields mean goes first
             $fields->insertBefore('Title', OptionsetField::create('Source', _t(__CLASS__ . '.Source', 'Which services'), [
@@ -136,6 +154,9 @@ class ElementServices extends BaseElement
                     'grid' => _t(__CLASS__ . '.Grid', 'Grid'),
                     'carousel' => _t(__CLASS__ . '.Carousel', 'Carousel (scrolls sideways)'),
                 ]),
+                // The same card options as the Card and Carousel blocks, applied to every card
+                DropdownField::create('CardStyle', _t(__CLASS__ . '.CardStyle', 'Card style'), ElementCard::cardStyleOptions()),
+                ...$this->cardDisplayFields(),
                 Wrapper::create($this->columnsField(_t(__CLASS__ . '.Columns', 'Cards per row')))
                     ->setName('ColumnsWrapper')
                     ->displayIf('Appearance')->isEqualTo('grid')->end(),
@@ -149,7 +170,15 @@ class ElementServices extends BaseElement
                 DropdownField::create('Gap', _t(__CLASS__ . '.Gap', 'Space between cards'), Style::spacingOptions()),
             ]);
 
-            $this->addSlideshowGroup($fields, $this->swiperFields());
+            // Under Layout: the same Colour options as the Carousel, for every card
+            $fields->removeByName(self::BACKGROUND_FIELD_NAMES);
+            $this->addBackgroundGroup($fields, $this->cardColourFields());
+            $fields->fieldByName('Root.Main.BlockBackground')?->setTitle(_t(__CLASS__ . '.ColourGroup', 'Colour'));
+
+            $this->addSlideshowGroup($fields, $this->swiperFields([], [
+                CheckboxField::create('CenteredSlides', _t(__CLASS__ . '.Centered', 'Centre the active card')),
+                CheckboxField::create('FreeMode', _t(__CLASS__ . '.FreeMode', 'Free scrolling (no snapping)')),
+            ]));
             $fields->fieldByName('Root.Main.BlockSlideshow')
                 ?->setTitle(_t(__CLASS__ . '.SlideshowGroup', 'Slideshow (carousel only)'));
         });
@@ -175,6 +204,35 @@ class ElementServices extends BaseElement
             'all' => ServicePage::get(),
             default => ServicePage::get()->filter('Featured', true),
         };
+    }
+
+    /** @return ArrayList<ServiceCard> The services as cards with this block's look */
+    public function getServiceCards(): ArrayList
+    {
+        $cards = ArrayList::create();
+        foreach ($this->getServiceList() as $page) {
+            $cards->push(ServiceCard::create($page, $this));
+        }
+
+        return $cards;
+    }
+
+    /** Also the getter for the CardStyle field, so it must read the raw value */
+    public function getCardStyle(): string
+    {
+        return $this->getField('CardStyle') ?: 'vertical';
+    }
+
+    /** CardDisplay: the block holds the settings for all its cards */
+    protected function cardDisplaySource(): ?DataObject
+    {
+        return $this;
+    }
+
+    public function onBeforeWrite(): void
+    {
+        parent::onBeforeWrite();
+        $this->OverlayOpacity = max(0, min(100, (int) $this->OverlayOpacity));
     }
 
     /** Grid classes: columns per screen size and the gap */
@@ -208,6 +266,8 @@ class ElementServices extends BaseElement
                 640 => ['slidesPerView' => $medium],
                 1024 => ['slidesPerView' => $large],
             ],
+            'centeredSlides' => (bool) $this->CenteredSlides,
+            'freeMode' => (bool) $this->FreeMode,
         ];
     }
 
