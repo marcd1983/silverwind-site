@@ -767,20 +767,29 @@ class SeedDemoSiteTask extends BuildTask
         }
 
         if ($this->reset) {
+            // Every Settings > Theme field back to its default first, so --reset
+            // always gives the same look (screenshot baselines depend on it)
+            foreach (array_keys(SiteConfig::config()->get('db') ?? []) as $field) {
+                if (str_starts_with($field, 'Theme')) {
+                    $config->setField($field, null);
+                }
+            }
             $config->update([
                 'Title' => 'Fernbrook Landscapes',
                 'Tagline' => 'Gardens and outdoor spaces, designed and built to last.',
-                // silverwind-settings brand colours (Settings > Theme)
+                // silverwind-settings brand (Settings > Theme)
                 'ThemePrimary' => '#2f6b3a',
                 'ThemeSecondary' => '#1f2a24',
                 'ThemeAccent' => '#c8963e',
+                'ThemeHeadingFont' => 'Playfair Display',
+                'ThemeBodyFont' => 'Instrument Sans',
             ]);
             $changed = true;
         }
 
         if ($changed) {
             $config->write();
-            $this->say('  Updated site settings' . ($this->reset ? ' (name, tagline, brand colours, footer ribbon)' : ' (footer ribbon)'));
+            $this->say('  Updated site settings' . ($this->reset ? ' (name, tagline, theme reset to the demo brand, footer ribbon)' : ' (footer ribbon)'));
         } else {
             $this->say('  Site settings left as they are (use --reset to apply the demo name and colours)');
         }
@@ -801,6 +810,10 @@ class SeedDemoSiteTask extends BuildTask
                 $about ? $this->pageLink($about, 'About us') : null,
                 $contact ? $this->pageLink($contact, 'Contact') : null,
             ])],
+            // The header's call to action; --reset replaces the pages, so it must be re-linked too
+            'Header Right' => ['Header Right', array_filter([
+                $contact ? $this->pageLink($contact, 'Get a quote', 'primary') : null,
+            ])],
         ];
 
         foreach ($sets as $key => [$name, $links]) {
@@ -820,7 +833,7 @@ class SeedDemoSiteTask extends BuildTask
             $set->write();
             $set->publishSingle(); // MenuSet is versioned
             $this->addLinks($set, $links);
-            $this->say("  Filled footer menu '{$name}'");
+            $this->say("  Filled menu '{$name}'");
         }
     }
 
